@@ -1,12 +1,15 @@
 """The tree-walking interpreter.
 
 Walks the AST and executes it directly. Each expression node evaluates to a
-Python value (``float``, ``str``, ``bool``, or ``None`` for nil); each statement
-node performs an effect — printing, (re)binding a variable, branching, looping.
-Runtime problems raise ``MiniRuntimeError`` carrying the offending line.
+Python value (``float``, ``str``, ``bool``, ``None`` for nil, or a
+``MiniFunction``); each statement node performs an effect — printing, binding a
+variable, branching, looping, declaring a function, returning. Runtime problems
+raise ``MiniRuntimeError`` carrying the offending line.
 
-Function declarations, calls, and ``return`` are added in the next step; until
-then those nodes fall through to a "cannot evaluate/execute" guard.
+Functions close over the environment they were defined in, so the same scope
+chain that powers blocks also powers closures. ``return`` is implemented as an
+internal exception (``_ReturnSignal``) that unwinds the call stack back to the
+nearest function boundary.
 """
 
 from __future__ import annotations
@@ -20,13 +23,16 @@ from minilang.nodes import (
     Assign,
     Binary,
     Block,
+    Call,
     Expr,
     ExprStmt,
+    Function,
     If,
     Let,
     Literal,
     Logical,
     Print,
+    Return,
     Stmt,
     Unary,
     Variable,
@@ -34,6 +40,40 @@ from minilang.nodes import (
 )
 from minilang.parser import parse
 from minilang.tokens import Token, TokenType
+
+
+class _ReturnSignal(Exception):
+    """Control-flow signal carrying a function's return value (not an error)."""
+
+    def __init__(self, value: Value, line: int) -> None:
+        super().__init__()
+        self.value = value
+        self.line = line
+
+
+class MiniFunction:
+    """A user-defined function together with the environment it closed over."""
+
+    def __init__(self, declaration: Function, closure: Environment) -> None:
+        self.declaration = declaration
+        self.closure = closure
+
+    @property
+    def arity(self) -> int:
+        return len(self.declaration.params)
+
+    def call(self, interpreter: Interpreter, arguments: list[Value]) -> Value:
+        scope = Environment(self.closure)
+        for param, argument in zip(self.declaration.params, arguments, strict=True):
+            scope.define(param, argument)
+        try:
+            interpreter.execute_block(self.declaration.body, scope)
+        except _ReturnSignal as signal:
+            return signal.value
+        return None
+
+    def __repr__(self) -> str:
+        return f"<fn {self.declaration.name}>"
 
 
 class Interpreter:
@@ -45,8 +85,11 @@ class Interpreter:
         self.output: list[str] = []  # every line printed, also echoed to stdout
 
     def interpret(self, statements: list[Stmt]) -> None:
-        for statement in statements:
-            self._execute(statement)
+        try:
+            for statement in statements:
+                self._execute(statement)
+        except _ReturnSignal as signal:
+            raise MiniRuntimeError("'return' outside of a function", signal.line) from None
 
     # --- statements -------------------------------------------------------
 
@@ -58,8 +101,13 @@ class Interpreter:
                 self._evaluate(expr)
             case Let(name, initializer):
                 self.environment.define(name, self._evaluate(initializer))
+            case Function():
+                self.environment.define(stmt.name, MiniFunction(stmt, self.environment))
+            case Return(value, line):
+                result = self._evaluate(value) if value is not None else None
+                raise _ReturnSignal(result, line)
             case Block(statements):
-                self._execute_block(statements, Environment(self.environment))
+                self.execute_block(statements, Environment(self.environment))
             case If(condition, then_branch, else_branch):
                 if is_truthy(self._evaluate(condition)):
                     self._execute(then_branch)
@@ -71,7 +119,8 @@ class Interpreter:
             case _:
                 raise MiniRuntimeError(f"cannot execute {type(stmt).__name__}", 0)
 
-    def _execute_block(self, statements: list[Stmt], scope: Environment) -> None:
+    def execute_block(self, statements: list[Stmt], scope: Environment) -> None:
+        """Run statements in a given scope, restoring the previous one afterward."""
         previous = self.environment
         self.environment = scope
         try:
@@ -102,8 +151,21 @@ class Interpreter:
                 return self._unary(operator, self._evaluate(right))
             case Binary(left, operator, right):
                 return self._binary(operator, self._evaluate(left), self._evaluate(right))
+            case Call(callee, arguments, line):
+                return self._call(callee, arguments, line)
             case _:
                 raise MiniRuntimeError(f"cannot evaluate {type(expr).__name__}", 0)
+
+    def _call(self, callee: Expr, arguments: list[Expr], line: int) -> Value:
+        function = self._evaluate(callee)
+        args = [self._evaluate(argument) for argument in arguments]
+        if not isinstance(function, MiniFunction):
+            raise MiniRuntimeError("can only call functions", line)
+        if len(args) != function.arity:
+            raise MiniRuntimeError(
+                f"expected {function.arity} argument(s) but got {len(args)}", line
+            )
+        return function.call(self, args)
 
     def _logical(self, operator: Token, left: Expr, right: Expr) -> Value:
         left_value = self._evaluate(left)
