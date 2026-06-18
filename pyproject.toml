@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "minilang"
+version = "0.1.0"
+description = "A small programming language with a hand-written lexer, recursive-descent parser, and tree-walking interpreter."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+cli = ["typer>=0.12"]
+dev = ["pytest>=8", "ruff", "mypy", "typer>=0.12"]
+
+# The CLI entry point is added once cli.py exists (a later step):
+# [project.scripts]
+# minilang = "minilang.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/minilang"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+strict = true
