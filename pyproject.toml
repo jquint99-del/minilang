@@ -13,9 +13,8 @@ dependencies = []
 cli = ["typer>=0.12"]
 dev = ["pytest>=8", "ruff", "mypy", "typer>=0.12"]
 
-# The CLI entry point is added once cli.py exists (a later step):
-# [project.scripts]
-# minilang = "minilang.cli:app"
+[project.scripts]
+minilang = "minilang.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/minilang"]
